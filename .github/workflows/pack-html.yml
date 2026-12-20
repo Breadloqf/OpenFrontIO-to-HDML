@@ -1,81 +1,77 @@
-name: Pack Single HTML
+name: Deploy OpenFront to GitHub Pages
 
 on:
+  push:
+    branches: ["main"]
   workflow_dispatch:
 
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+
 jobs:
-  pack:
+  build-and-deploy:
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
         with:
-          node-version: "22"
+          node-version: "24.15.0"
 
-      - name: Install OpenFront dependencies
-        run: npm install
+      - name: Upgrade npm to v12
+        run: npm install -g npm@^12.1.0
 
-      - name: Install vite-plugin-singlefile
-        run: npm install -D vite-plugin-singlefile
+      - name: Install dependencies
+        run: npm run inst
 
-      - name: Configure Vite for single-file & inline workers
+      - name: Build client
+        run: npm run build-prod -- --base=./
+
+      - name: Copy static resources & patch BOOTSTRAP_CONFIG
         run: |
+          if [ -d "resources" ]; then cp -rn resources/* static/; fi
+          if [ -d "public" ]; then cp -rn public/* static/; fi
           node -e '
             const fs = require("fs");
-            const file = fs.existsSync("vite.config.ts") ? "vite.config.ts" : "vite.config.js";
-            let cfg = fs.readFileSync(file, "utf8");
-            cfg = `import { viteSingleFile } from "vite-plugin-singlefile";\n` + cfg;
-            cfg = cfg.replace(/plugins:\s*\[/, "plugins: [viteSingleFile(), ");
-            if (!cfg.includes("worker:")) {
-              cfg = cfg.replace(/export default defineConfig\(\{/, "export default defineConfig({\n  worker: { format: \"iife\" },");
-            }
-            fs.writeFileSync(file, cfg);
-          '
-
-      - name: Build single-file client
-        run: npm run build-prod
-
-      - name: Embed map assets & patch fetch for file://
-        run: |
-          node -e '
-            const fs = require("fs");
-            const path = require("path");
-            const outDir = ["static", "dist", "build"].find(d => fs.existsSync(path.join(d, "index.html")));
-            let html = fs.readFileSync(path.join(outDir, "index.html"), "utf8");
+            let html = fs.readFileSync("static/index.html", "utf8");
             
-            const assets = {};
-            function walk(dir) {
-              for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
-                const full = path.join(dir, entry.name);
-                if (entry.isDirectory()) walk(full);
-                else if (entry.name !== "index.html") {
-                  const rel = "/" + path.relative(outDir, full).replace(/\\/g, "/");
-                  assets[rel] = fs.readFileSync(full).toString("base64");
-                }
-              }
-            }
-            walk(outDir);
-
-            const shim = `<script>
-              window.__EMBEDDED_ASSETS__ = ${JSON.stringify(assets)};
+            const bootstrapScript = `<script>
+              window.BOOTSTRAP_CONFIG = {
+                env: "prod",
+                gameCreationRate: 1000,
+                jwtAudience: "openfront",
+                apiBaseUrl: "",
+                cdnBaseUrl: "."
+              };
+              const base = "/OpenFrontIO-to-HDML";
               const origFetch = window.fetch;
-              window.fetch = async (input, init) => {
-                const url = typeof input === "string" ? input : input.url;
-                for (const [key, b64] of Object.entries(window.__EMBEDDED_ASSETS__)) {
-                  if (url.endsWith(key) || url.endsWith(key.slice(1))) {
-                    const bin = Uint8Array.from(atob(b64), c => c.charCodeAt(0));
-                    return new Response(bin, { status: 200 });
-                  }
+              window.fetch = function(input, init) {
+                if (typeof input === "string" && /^\/(maps|images|fonts|sounds|lang)\//.test(input)) {
+                  input = base + input;
                 }
-                return origFetch(input, init);
+                return origFetch.call(this, input, init);
               };
             </script>`;
-            html = html.replace("<head>", "<head>\n" + shim);
-            fs.writeFileSync("single-openfront.html", html);
+
+            html = html.replace(/<%-?\s*locals\.cdnBaseRaw\s*\|\|\s*["'\''][^"'\'']*["'\'']\s*%>/g, ".");
+            html = html.replace(/<%[\s\S]*?%>/g, "");
+            html = html.replace(/<head>/i, "<head>\n" + bootstrapScript);
+            html = html.replace(/(src|href)="\/(assets|images|fonts|maps|sounds)\//g, "$1=\"./$2/");
+            fs.writeFileSync("static/index.html", html);
           '
 
-      - name: Upload single HTML file
-        uses: actions/upload-artifact@v4
+      - name: Setup Pages
+        uses: actions/configure-pages@v5
+
+      - name: Upload static folder
+        uses: actions/upload-pages-artifact@v3
         with:
-          name: OpenFront-Standalone-HTML
-          path: single-openfront.html
+          path: static
+
+      - name: Deploy to GitHub Pages
+        id: deployment
+        uses: actions/deploy-pages@v4

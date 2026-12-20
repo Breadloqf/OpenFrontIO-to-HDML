@@ -31,6 +31,17 @@ jobs:
       - name: Build client
         run: npm run build-prod -- --base=./
 
+      - name: Strip unrendered EJS server tags for static hosting
+        run: |
+          node -e '
+            const fs = require("fs");
+            let html = fs.readFileSync("static/index.html", "utf8");
+            html = html.replace(/<%-?\s*locals\.cdnBaseRaw\s*\|\|\s*["'\''][^"'\'']*["'\'']\s*%>/g, ".");
+            html = html.replace(/<%[\s\S]*?%>/g, "");
+            html = html.replace(/(src|href)="\/assets\//g, "$1=\"./assets/");
+            fs.writeFileSync("static/index.html", html);
+          '
+
       - name: Setup Pages
         uses: actions/configure-pages@v5
 

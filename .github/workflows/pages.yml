@@ -28,39 +28,28 @@ jobs:
       - name: Install dependencies
         run: npm run inst
 
-      - name: Build client
-        run: npm run build-prod -- --base=/OpenFrontIO-to-HDML/
-
-      - name: Copy resources & patch paths and BOOTSTRAP_CONFIG
+      - name: Enable static HTML rendering in vite.config.ts
         run: |
-          if [ -d "resources" ]; then cp -r resources/* static/; fi
           node -e '
             const fs = require("fs");
-            const path = require("path");
-            const prefix = "/OpenFrontIO-to-HDML";
-
-            // 1. Inject BOOTSTRAP_CONFIG & strip EJS tags in static/index.html
-            let html = fs.readFileSync("static/index.html", "utf8");
-            const cfg = `<script>window.BOOTSTRAP_CONFIG={env:"prod",gameCreationRate:1000,jwtAudience:"openfront",apiBaseUrl:"",cdnBaseUrl:"${prefix}"};</script>`;
-            html = html.replace(/<%-?\s*locals\.cdnBaseRaw\s*\|\|\s*["'\''][^"'\'']*["'\'']\s*%>/g, prefix);
-            html = html.replace(/<%[\s\S]*?%>/g, "");
-            html = cfg + "\n" + html;
-            fs.writeFileSync("static/index.html", html);
-
-            // 2. Rewrite root asset paths inside all built JS & CSS files
-            function patchDir(dir) {
-              for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
-                const full = path.join(dir, entry.name);
-                if (entry.isDirectory()) patchDir(full);
-                else if (/\.(js|css|html)$/.test(entry.name)) {
-                  let txt = fs.readFileSync(full, "utf8");
-                  txt = txt.replace(/(["'\''\(])\/(images|maps|fonts|sounds|atlases|lang)\//g, `$1${prefix}/$2/`);
-                  fs.writeFileSync(full, txt);
-                }
-              }
-            }
-            patchDir("static");
+            let cfg = fs.readFileSync("vite.config.ts", "utf8");
+            cfg = cfg.replace(
+              "const cdnBase = env.CDN_BASE ?? \"\";",
+              "const cdnBase = env.CDN_BASE ?? \"/OpenFrontIO-to-HDML\";"
+            );
+            cfg = cfg.replace(
+              "...(isProduction ? [] : [",
+              "...(false ? [] : ["
+            );
+            cfg = cfg.replace(
+              "...(isProduction ? [injectCdnBaseTemplate(), syncHashedPublicAssets()] : []),",
+              "...(isProduction ? [syncHashedPublicAssets()] : []),"
+            );
+            fs.writeFileSync("vite.config.ts", cfg);
           '
+
+      - name: Build client
+        run: npm run build-prod -- --base=/OpenFrontIO-to-HDML/
 
       - name: Setup Pages
         uses: actions/configure-pages@v5
@@ -73,4 +62,3 @@ jobs:
       - name: Deploy to GitHub Pages
         id: deployment
         uses: actions/deploy-pages@v4
-

@@ -29,17 +29,37 @@ jobs:
         run: npm run inst
 
       - name: Build client
-        run: npm run build-prod -- --base=./
+        run: npm run build-prod -- --base=/OpenFrontIO-to-HDML/
 
-      - name: Strip unrendered EJS server tags for static hosting
+      - name: Copy resources & patch paths and BOOTSTRAP_CONFIG
         run: |
+          if [ -d "resources" ]; then cp -r resources/* static/; fi
           node -e '
             const fs = require("fs");
+            const path = require("path");
+            const prefix = "/OpenFrontIO-to-HDML";
+
+            // 1. Inject BOOTSTRAP_CONFIG & strip EJS tags in static/index.html
             let html = fs.readFileSync("static/index.html", "utf8");
-            html = html.replace(/<%-?\s*locals\.cdnBaseRaw\s*\|\|\s*["'\''][^"'\'']*["'\'']\s*%>/g, ".");
+            const cfg = `<script>window.BOOTSTRAP_CONFIG={env:"prod",gameCreationRate:1000,jwtAudience:"openfront",apiBaseUrl:"",cdnBaseUrl:"${prefix}"};</script>`;
+            html = html.replace(/<%-?\s*locals\.cdnBaseRaw\s*\|\|\s*["'\''][^"'\'']*["'\'']\s*%>/g, prefix);
             html = html.replace(/<%[\s\S]*?%>/g, "");
-            html = html.replace(/(src|href)="\/assets\//g, "$1=\"./assets/");
+            html = cfg + "\n" + html;
             fs.writeFileSync("static/index.html", html);
+
+            // 2. Rewrite root asset paths inside all built JS & CSS files
+            function patchDir(dir) {
+              for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+                const full = path.join(dir, entry.name);
+                if (entry.isDirectory()) patchDir(full);
+                else if (/\.(js|css|html)$/.test(entry.name)) {
+                  let txt = fs.readFileSync(full, "utf8");
+                  txt = txt.replace(/(["'\''\(])\/(images|maps|fonts|sounds|atlases|lang)\//g, `$1${prefix}/$2/`);
+                  fs.writeFileSync(full, txt);
+                }
+              }
+            }
+            patchDir("static");
           '
 
       - name: Setup Pages
@@ -53,3 +73,4 @@ jobs:
       - name: Deploy to GitHub Pages
         id: deployment
         uses: actions/deploy-pages@v4
+
